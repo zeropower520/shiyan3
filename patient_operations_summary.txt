@@ -1,0 +1,173 @@
+# 患者信息添加和修改的主要代码
+
+## 1. 添加患者信息
+
+### 添加按钮点击事件连接
+```cpp
+connect(ui->btnPatientAdd, &QPushButton::clicked, this, [this]() {
+    ui->labelPatientEditorTitle->setText(tr("新增患者"));
+    m_editingPatientId.clear();
+    clearPatientEditor();
+    showPatientEditorPage();
+});
+```
+
+### 清空患者编辑器
+```cpp
+void MainWindow::clearPatientEditor()
+{
+    ui->editPatientId->clear();
+    ui->editPatientName->clear();
+    ui->editPatientIdCard->clear();
+    ui->comboPatientSex->setCurrentIndex(0);
+    ui->datePatientDOB->setDate(QDate::currentDate());
+    ui->spinPatientHeight->setValue(170);
+    ui->spinPatientWeight->setValue(60);
+    ui->editPatientMobile->clear();
+}
+```
+
+## 2. 修改患者信息
+
+### 修改按钮点击事件连接
+```cpp
+connect(ui->btnPatientEdit, &QPushButton::clicked, this, [this]() {
+    int row = ui->tablePatients->currentRow();
+    if (row < 0) {
+        QMessageBox::information(this, tr("提示"), tr("请先选择一条记录"));
+        return;
+    }
+    const QString patientId = ui->tablePatients->item(row, 0)->text();
+    if (patientId.isEmpty()) {
+        QMessageBox::warning(this, tr("提示"), tr("未找到患者ID"));
+        return;
+    }
+    populatePatientEditor(patientId);
+    ui->labelPatientEditorTitle->setText(tr("修改患者"));
+    showPatientEditorPage();
+});
+```
+
+### 填充患者编辑器（从数据库加载数据）
+```cpp
+void MainWindow::populatePatientEditor(const QString &patientId)
+{
+    QSqlQuery query(m_db);
+    query.prepare("SELECT ID, NAME, ID_CARD, SEX, DOB, HEIGHT, WEIGHT, MOBILEPHONE FROM Patient WHERE ID = :id");
+    query.bindValue(":id", patientId);
+    if (!query.exec() || !query.next()) {
+        QMessageBox::warning(this, tr("提示"), tr("无法加载患者信息"));
+        return;
+    }
+
+    m_editingPatientId = patientId;
+    ui->editPatientId->setText(query.value(0).toString());
+    ui->editPatientName->setText(query.value(1).toString());
+    ui->editPatientIdCard->setText(query.value(2).toString());
+    ui->comboPatientSex->setCurrentIndex(query.value(3).toInt() == 1 ? 0 : 1);
+    QDate dob = QDate::fromString(query.value(4).toString(), "yyyy-MM-dd");
+    if (!dob.isValid()) {
+        dob = QDate::currentDate();
+    }
+    ui->datePatientDOB->setDate(dob);
+    ui->spinPatientHeight->setValue(query.value(5).toDouble());
+    ui->spinPatientWeight->setValue(query.value(6).toDouble());
+    ui->editPatientMobile->setText(query.value(7).toString());
+}
+```
+
+## 3. 保存患者信息（添加/修改通用）
+
+### 保存按钮点击事件连接
+```cpp
+connect(ui->btnPatientSave, &QPushButton::clicked, this, [this]() {
+    if (savePatientFromEditor()) {
+        loadPatients();
+        showPatientListPage();
+    }
+});
+```
+
+### 核心保存逻辑
+```cpp
+bool MainWindow::savePatientFromEditor()
+{
+    if (ui->editPatientId->text().trimmed().isEmpty()) {
+        QMessageBox::warning(this, tr("提示"), tr("ID 不能为空"));
+        return false;
+    }
+    if (ui->editPatientName->text().trimmed().isEmpty()) {
+        QMessageBox::warning(this, tr("提示"), tr("姓名不能为空"));
+        return false;
+    }
+
+    const QString id = ui->editPatientId->text().trimmed();
+    QSqlQuery query(m_db);
+    bool isEdit = !m_editingPatientId.isEmpty();
+    if (isEdit) {
+        // 修改操作
+        query.prepare("UPDATE Patient SET ID=:newId, NAME=:name, ID_CARD=:idcard, SEX=:sex," 
+                      "DOB=:dob, HEIGHT=:height, WEIGHT=:weight, MOBILEPHONE=:mobile " 
+                      "WHERE ID=:oldId");
+        query.bindValue(":oldId", m_editingPatientId);
+    } else {
+        // 添加操作
+        query.prepare("INSERT INTO Patient (ID, NAME, ID_CARD, SEX, DOB, HEIGHT, WEIGHT, MOBILEPHONE, AGE) " 
+                      "VALUES (:newId, :name, :idcard, :sex, :dob, :height, :weight, :mobile, :age)");
+    }
+
+    // 计算年龄
+    const int sexValue = ui->comboPatientSex->currentIndex() == 0 ? 1 : 0;
+    const QDate dob = ui->datePatientDOB->date();
+    const int age = dob.isValid() ? dob.daysTo(QDate::currentDate()) / 365 : 0;
+
+    // 绑定参数
+    query.bindValue(":newId", id);
+    query.bindValue(":name", ui->editPatientName->text().trimmed());
+    query.bindValue(":idcard", ui->editPatientIdCard->text().trimmed());
+    query.bindValue(":sex", sexValue);
+    query.bindValue(":dob", dob.toString("yyyy-MM-dd"));
+    query.bindValue(":height", ui->spinPatientHeight->value());
+    query.bindValue(":weight", ui->spinPatientWeight->value());
+    query.bindValue(":mobile", ui->editPatientMobile->text().trimmed());
+    query.bindValue(":age", age);
+
+    if (!query.exec()) {
+        QMessageBox::critical(this, tr("错误"), tr("保存失败：%1").arg(query.lastError().text()));
+        return false;
+    }
+
+    m_editingPatientId.clear();
+    return true;
+}
+```
+
+## 4. 页面切换函数
+
+```cpp
+void MainWindow::showPatientEditorPage()
+{
+    showPage(ui->pagePatientEditor);
+}
+
+void MainWindow::showPage(QWidget *page)
+{
+    if (page) {
+        ui->stackedWidget->setCurrentWidget(page);
+    }
+}
+```
+
+## 关键说明：
+
+1. **添加与修改的区分**：通过 `m_editingPatientId` 变量区分是添加还是修改操作
+   - 为空时：执行 INSERT 操作（添加）
+   - 不为空时：执行 UPDATE 操作（修改）
+
+2. **数据验证**：保存前检查患者ID和姓名是否为空
+
+3. **自动计算**：年龄由出生日期自动计算得出
+
+4. **数据库交互**：使用 Qt 的 QSqlQuery 类执行 SQL 语句，通过参数绑定防止 SQL 注入
+
+5. **用户反馈**：使用 QMessageBox 提供操作结果的反馈信息
